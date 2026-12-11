@@ -1,5 +1,5 @@
 /* Ondéa : service worker. Incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'ondea-v1.0.0';
+const VERSION = 'ondea-v1.1.0';
 const IMG = 'ondea-img-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/icon-32.png', 'favicon.ico'];
 const IMG_MAX = 600;
@@ -7,6 +7,8 @@ const IMG_MAX = 600;
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
+
+self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
 
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== IMG).map(k => caches.delete(k)))).then(() => self.clients.claim()));

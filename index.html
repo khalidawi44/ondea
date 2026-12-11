@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://archive.org https://*.archive.org; media-src 'self' blob: https://archive.org https://*.archive.org; connect-src 'self' https://archive.org https://*.archive.org; manifest-src 'self'; worker-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://archive.org https://*.archive.org https://i.ytimg.com https://*.ggpht.com https://api.openverse.org https://*.jamendo.com; media-src 'self' blob: https://archive.org https://*.archive.org https://*.jamendo.com; connect-src 'self' https://archive.org https://*.archive.org https://www.googleapis.com https://www.youtube.com https://api.openverse.org https://*.jamendo.com; frame-src https://www.youtube-nocookie.com https://www.youtube.com; manifest-src 'self'; worker-src 'self'">
 <title>Ondéa</title>
 <meta name="description" content="Ondéa : musique libre et gratuite, favoris, playlists et écoute hors ligne.">
 <meta name="theme-color" content="#0e0c0b">
@@ -20,7 +20,17 @@
 </head>
 <body>
 <div id="offline" class="offline" hidden>Hors ligne : seuls tes titres téléchargés sont lisibles</div>
+<div id="ytdock" class="ytdock m-top" hidden>
+  <div class="yt-bar">
+    <span class="yt-t" id="ytTitle"></span>
+    <button class="ib" data-act="ytsize" id="ytSize" aria-label="Agrandir"></button>
+    <button class="ib" data-act="ytfull" aria-label="Plein écran"></button>
+    <button class="ib" data-act="ytclose" aria-label="Fermer la vidéo"></button>
+  </div>
+  <div class="yt-frame"><div id="ytFrame"></div></div>
+</div>
 <main id="view" class="view"></main>
+<button id="toTop" class="totop" data-act="totop" aria-label="Remonter en haut" hidden></button>
 
 <div id="mini" class="mini" hidden>
   <div class="mini-bar"><i id="miniProg"></i></div>
@@ -35,6 +45,7 @@
 <nav class="tabs" id="tabs">
   <a href="#/home" data-tab="home"><svg class="i" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z"/></svg><span>Accueil</span></a>
   <a href="#/search" data-tab="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>Rechercher</span></a>
+  <a href="#/yt" data-tab="yt"><svg class="i" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.3v5.4l4.6-2.7z" fill="currentColor" stroke="none"/></svg><span>YouTube</span></a>
   <a href="#/lib" data-tab="lib"><svg class="i" viewBox="0 0 24 24"><path d="M4 3v18M9 3v18M14 4l5 16.5"/></svg><span>Bibliothèque</span></a>
 </nav>
 
