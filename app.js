@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APPV = '1.1.1';
+const APPV = '1.2.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -80,10 +80,11 @@ const genreByKey = k => GENRES.find(g => g[1] === k);
 const PH = 'data:image/svg+xml,' + enc('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#2b2420"/><path d="M10 16.5V8.2l6.5-1.4v8" fill="none" stroke="#a99f96" stroke-width="1.1"/><circle cx="8.6" cy="16.5" r="1.6" fill="#a99f96"/><circle cx="15.1" cy="14.9" r="1.6" fill="#a99f96"/></svg>');
 const PHV = 'data:image/svg+xml,' + enc('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 18"><rect width="32" height="18" fill="#2b2420"/><path d="M13.5 6v6l5-3z" fill="#a99f96"/></svg>');
 const cover = id => 'https://archive.org/services/img/' + enc(id);
-const COV = {};
+const COV = {}, ACOV = {}, PCOV = {};
+const albCover = name => { const a = L.localAlbums && L.localAlbums[name]; return a && a.cover ? ACOV[a.id] : ''; };
 function tcover(t) {
   if (!t) return PH;
-  if (t.src === 'loc') return COV[t.id] || (t.kind === 'video' ? PHV : PH);
+  if (t.src === 'loc') return COV[t.id] || albCover(t.album) || (t.kind === 'video' ? PHV : PH);
   if (t.thumb) return t.thumb;
   if (t.item) return cover(t.item);
   return PH;
@@ -147,7 +148,7 @@ const DB = {
 };
 
 /* ---------- bibliothèque ---------- */
-const blank = () => ({ v: 2, tracks: {}, albumInfo: {}, liked: [], albums: [], artists: [], playlists: [], history: [], plays: {}, dl: {}, locals: [], searches: [], ytSearches: [], settings: { quality: 'best', ytKey: '' }, player: null });
+const blank = () => ({ v: 2, tracks: {}, albumInfo: {}, liked: [], albums: [], artists: [], playlists: [], history: [], plays: {}, dl: {}, locals: [], localAlbums: {}, searches: [], ytSearches: [], settings: { quality: 'best', ytKey: '' }, player: null });
 let L = blank();
 let saveT = 0;
 function save() { clearTimeout(saveT); saveT = setTimeout(() => DB.put('kv', 'lib', L).catch(() => {}), 250); }
@@ -937,7 +938,9 @@ async function deleteLocal(ids) {
 async function loadCovers() {
   const need = L.locals.map(x => T(x.id)).filter(t => t && t.hasCover && !COV[t.id]);
   for (const t of need) { const b = await DB.get('blobs', 'cover:' + t.id).catch(() => null); if (b) COV[t.id] = URL.createObjectURL(b); }
-  if (need.length && ['loc', 'locg', 'home', 'lib', 'pl', 'liked', 'hist'].includes(route.name)) render(true);
+  for (const a of Object.values(L.localAlbums || {})) if (a.cover && !ACOV[a.id]) { const b = await DB.get('blobs', 'acover:' + a.id).catch(() => null); if (b) { ACOV[a.id] = URL.createObjectURL(b); need.push(a); } }
+  for (const p of L.playlists) if (p.cover && !PCOV[p.id]) { const b = await DB.get('blobs', 'pcover:' + p.id).catch(() => null); if (b) { PCOV[p.id] = URL.createObjectURL(b); need.push(p); } }
+  if (need.length && ['loc', 'locg', 'home', 'lib', 'pl', 'liked', 'hist', 'queue'].includes(route.name)) render(true);
   if (need.length) syncNow();
 }
 function editInfo(t) {
@@ -955,6 +958,123 @@ function editInfo(t) {
   $('#sheet [data-sh=ok]').onclick = ok;
   $('#sheet [data-sh=no]').onclick = closeSheet;
 }
+
+/* ---------- albums perso, pochettes et images de playlist ---------- */
+function shrink(file, max = 640) {
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => { const r = Math.min(1, max / Math.max(im.width, im.height)); const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.width * r)); c.height = Math.max(1, Math.round(im.height * r)); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? res(b) : rej(new Error('img')), 'image/jpeg', 0.86); };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); };
+    im.src = u;
+  });
+}
+function pickImage(cb) { pickFiles('image/*', async fs => { try { cb(await shrink(fs[0])); } catch (e) { toast('Image illisible'); } }); }
+function laGet(name, create) { let a = L.localAlbums[name]; if (!a && create) a = L.localAlbums[name] = { id: uid(), artist: '', cover: false, t: Date.now() }; return a; }
+function localAlbumNames() { const s = new Set(Object.keys(L.localAlbums)); localTracks().forEach(t => { if (t.kind !== 'video' && t.album && t.album !== 'Sans album') s.add(t.album); }); return [...s].sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' })); }
+const albTracks = name => localTracks().filter(t => t.kind !== 'video' && (t.album || 'Sans album') === name).sort((a, b) => (a.n || 999) - (b.n || 999) || String(a.title).localeCompare(String(b.title), 'fr'));
+function syncPList() { P.list = P.list.map(x => isLocal(x) && T(x.id) ? slim(T(x.id)) : x); }
+function setTracksAlbum(ids, name) {
+  const s = new Set(ids);
+  let n = albTracks(name).filter(t => !s.has(t.id)).reduce((m, t) => Math.max(m, t.n || 0), 0);
+  ids.map(T).filter(Boolean).forEach(t => { t.album = name; t.n = ++n; });
+  const a = laGet(name, true); if (a.artist) ids.map(T).filter(Boolean).forEach(t => { t.artist = a.artist; });
+  syncPList(); save(); syncNow();
+}
+function renumber(list) { list.forEach((t, i) => { const o = T(t.id); if (o) o.n = i + 1; }); syncPList(); save(); }
+function pickTracks(title, cand, okLabel, cb) {
+  if (!cand.length) { toast('Aucun titre à ajouter'); return; }
+  const sel = new Set();
+  sheet(`<p class="sh-title">${esc(title)}</p><div class="picklist">${cand.map(t => `<button class="pick" data-id="${esc(t.id)}"><span class="ck2">${ic('checkc')}</span><img class="${wide(t) ? 'wide' : ''}" src="${esc(tcover(t))}" alt=""><span class="meta"><b>${esc(t.title)}</b><span>${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</span></span></button>`).join('')}</div>
+    <div class="sh-btns stick"><button class="btn out" data-sh="all">Tout</button><span style="flex:1"></span><button class="btn out" data-sh="no">Annuler</button><button class="btn pri" data-sh="ok">${esc(okLabel)}</button></div>`);
+  const upd = () => { $('#sheet [data-sh=ok]').textContent = sel.size ? `${okLabel} (${sel.size})` : okLabel; };
+  $('#sheet').onclick = e => {
+    const b = e.target.closest('.pick');
+    if (b) { const id = b.dataset.id; if (sel.has(id)) sel.delete(id); else sel.add(id); b.classList.toggle('chk', sel.has(id)); upd(); return; }
+    const sh = e.target.closest('[data-sh]'); if (!sh) return;
+    if (sh.dataset.sh === 'all') { const all = sel.size !== cand.length; cand.forEach(t => { if (all) sel.add(t.id); else sel.delete(t.id); }); $$('#sheet .pick').forEach(x => x.classList.toggle('chk', sel.has(x.dataset.id))); upd(); }
+    else if (sh.dataset.sh === 'no') closeSheet();
+    else if (sh.dataset.sh === 'ok') { if (!sel.size) return toast('Choisis au moins un titre'); closeSheet(); cb(cand.filter(t => sel.has(t.id))); }
+  };
+}
+function albumPicker(ids) {
+  const names = localAlbumNames();
+  sheet(`<p class="sh-title">Ranger ${plural(ids.length, 'titre')} dans un album</p>
+    <button class="opt" data-a="__new">${ic('plus')}Nouvel album</button>
+    ${names.map(n => `<button class="opt" data-a="${esc(n)}">${albCover(n) ? `<img class="oimg" src="${esc(albCover(n))}" alt="">` : ic('album')}${esc(n)}<span class="r">${albTracks(n).length}</span></button>`).join('')}
+    <button class="opt" data-a="Sans album">${ic('close')}Retirer de leur album</button>`);
+  $('#sheet').onclick = async e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    let name = b.dataset.a;
+    if (name === '__new') { name = await askText('Nom du nouvel album', '', 'Créer'); if (!name) return; }
+    else closeSheet();
+    if (name === 'Sans album') { ids.map(T).filter(Boolean).forEach(t => { t.album = 'Sans album'; t.n = 0; }); syncPList(); save(); toast('Titres retirés de leur album'); render(true); return; }
+    setTracksAlbum(ids, name);
+    toast(`${plural(ids.length, 'titre')} rangé${ids.length > 1 ? 's' : ''} dans « ${name} »`);
+    render(true);
+  };
+}
+function multiEdit(ids) {
+  const f = (k, l) => `<label class="fld"><span>${l}</span><input type="text" name="${k}" placeholder="Laisser vide pour ne pas changer" autocomplete="off"></label>`;
+  sheet(`<p class="sh-title">Modifier ${plural(ids.length, 'titre')}</p><form id="meF">${f('artist', 'Artiste')}${f('album', 'Album')}${f('genre', 'Genre')}${f('year', 'Année')}</form>
+    <div class="sh-btns"><button class="btn out" data-sh="no">Annuler</button><button class="btn pri" data-sh="ok">Appliquer</button></div>`);
+  const ok = () => {
+    const fd = new FormData($('#meF')), ch = {};
+    ['artist', 'genre', 'year'].forEach(k => { const v = String(fd.get(k) || '').trim(); if (v) ch[k] = k === 'year' ? v.slice(0, 4) : v; });
+    const alb = String(fd.get('album') || '').trim();
+    ids.map(T).filter(Boolean).forEach(t => Object.assign(t, ch));
+    closeSheet();
+    if (alb) setTracksAlbum(ids, alb); else { syncPList(); save(); syncNow(); }
+    toast('Infos modifiées'); render(true);
+  };
+  $('#meF').onsubmit = e => { e.preventDefault(); ok(); };
+  $('#sheet [data-sh=ok]').onclick = ok;
+  $('#sheet [data-sh=no]').onclick = closeSheet;
+}
+function localAlbumMenu(name) {
+  const a = laGet(name, false), list = albTracks(name), real = name !== 'Sans album';
+  sheet(`<p class="sh-title">${esc(name)}</p>
+    ${real ? `<button class="opt" data-m="rename">${ic('edit')}Renommer l’album</button>
+    <button class="opt" data-m="artist">${ic('user')}Changer l’artiste (tous les titres)</button>
+    <button class="opt" data-m="cover">${ic('album')}${a && a.cover ? 'Changer la pochette' : 'Ajouter une pochette (image)'}</button>
+    ${a && a.cover ? `<button class="opt" data-m="nocover">${ic('close')}Retirer la pochette</button>` : ''}
+    <button class="opt" data-m="add">${ic('plus')}Ajouter des titres</button>
+    <button class="opt" data-m="order">${ic('sort')}${PLEDIT ? 'Terminer la modification' : 'Modifier l’ordre des titres'}</button>` : ''}
+    <button class="opt" data-m="next">${ic('playnext')}Lire ensuite</button>
+    <button class="opt" data-m="queue">${ic('addq')}Ajouter à la file d’attente</button>
+    <button class="opt" data-m="addpl">${ic('addpl')}Ajouter à une playlist</button>
+    ${real ? `<button class="opt" data-m="del" style="color:#ff8a80">${ic('trash')}Supprimer l’album (les titres restent)</button>` : ''}`);
+  $('#sheet').onclick = async e => {
+    const b = e.target.closest('[data-m]'); if (!b) return; const m = b.dataset.m; closeSheet();
+    if (m === 'rename') {
+      const n = (await askText('Nouveau nom de l’album', name, 'Renommer') || '').trim(); if (!n || n === name) return;
+      const old = L.localAlbums[name];
+      list.forEach(t => { T(t.id).album = n; });
+      if (old) { if (!L.localAlbums[n]) L.localAlbums[n] = old; delete L.localAlbums[name]; }
+      syncPList(); save(); syncNow(); history.replaceState(null, '', '#/locg/album/' + enc(n)); onNav(); toast('Album renommé');
+    }
+    else if (m === 'artist') { const n = (await askText('Artiste de l’album', (a && a.artist) || (list[0] && list[0].artist) || '', 'Appliquer') || '').trim(); if (!n) return; laGet(name, true).artist = n; list.forEach(t => { T(t.id).artist = n; }); syncPList(); save(); syncNow(); render(true); toast('Artiste modifié'); }
+    else if (m === 'cover') pickImage(async blob => { const al = laGet(name, true); await DB.put('blobs', 'acover:' + al.id, blob); if (ACOV[al.id]) URL.revokeObjectURL(ACOV[al.id]); ACOV[al.id] = URL.createObjectURL(blob); al.cover = true; save(); syncNow(); render(true); toast('Pochette enregistrée'); });
+    else if (m === 'nocover') { await DB.del('blobs', 'acover:' + a.id).catch(() => {}); if (ACOV[a.id]) URL.revokeObjectURL(ACOV[a.id]); delete ACOV[a.id]; a.cover = false; save(); syncNow(); render(true); }
+    else if (m === 'add') pickTracks(`Ajouter à « ${name} »`, localTracks().filter(t => t.kind !== 'video' && t.album !== name), 'Ajouter', l => { setTracksAlbum(l.map(t => t.id), name); toast(`${plural(l.length, 'titre')} ajouté${l.length > 1 ? 's' : ''}`); render(true); });
+    else if (m === 'order') { LS['locg:album/' + name] = { sort: 'order', q: '' }; PLEDIT = !PLEDIT; render(true); }
+    else if (m === 'next') insertTracks(list, true);
+    else if (m === 'queue') insertTracks(list, false);
+    else if (m === 'addpl') addToPlaylist(list);
+    else if (m === 'del') {
+      if (!(await confirmBox(`Supprimer l’album « ${name} » ? Les titres restent dans Mes fichiers.`, 'Supprimer'))) return;
+      list.forEach(t => { const o = T(t.id); o.album = 'Sans album'; o.n = 0; });
+      if (a) { await DB.del('blobs', 'acover:' + a.id).catch(() => {}); delete ACOV[a.id]; delete L.localAlbums[name]; }
+      syncPList(); save(); toast('Album supprimé'); LOCT.t = 'album'; location.hash = '#/loc';
+    }
+  };
+}
+async function newLocalAlbum() {
+  const n = (await askText('Nom du nouvel album', '', 'Créer') || '').trim(); if (!n) return;
+  laGet(n, true); save();
+  location.hash = '#/locg/album/' + enc(n);
+  setTimeout(() => pickTracks(`Ajouter à « ${n} »`, localTracks().filter(t => t.kind !== 'video' && t.album !== n), 'Ajouter', l => { setTracksAlbum(l.map(t => t.id), n); toast(`${plural(l.length, 'titre')} ajouté${l.length > 1 ? 's' : ''}`); render(true); }), 350);
+}
+function plCoverImg(p) { return p && p.cover && PCOV[p.id] ? PCOV[p.id] : ''; }
 
 /* ---------- listes : tri, recherche, sélection ---------- */
 const CTX = {};
@@ -1036,8 +1156,9 @@ function selBar() {
   if (!b) { b = document.createElement('div'); b.id = 'selbar'; b.className = 'selbar'; document.body.appendChild(b); }
   const n = SEL.ids.size, rl = rmLabel(SEL.key), all = (CTX[SEL.key] || { list: [] }).list.length;
   const btn = (a, icn, l, dis) => `<button class="sb" data-sel="${a}"${dis ? ' disabled' : ''}>${ic(icn)}<span>${l}</span></button>`;
+  const lk = SEL.key === 'loc' || SEL.key.startsWith('locg:') || (n > 0 && selTracks().every(t => isLocal(t) && t.kind !== 'video'));
   b.innerHTML = `<div class="sb-top"><button class="ib" data-sel="close" aria-label="Fermer la sélection">${ic('close')}</button><b>${n ? plural(n, 'sélectionné') : 'Touche les titres à choisir'}</b><button class="btn sm out" data-sel="all">${n === all && all ? 'Aucun' : 'Tout'}</button></div>
-    <div class="sb-row">${btn('next', 'playnext', 'Lire ensuite', !n)}${btn('queue', 'addq', 'À la file', !n)}${btn('addpl', 'addpl', 'Playlist', !n)}${btn('like', 'heart', 'J’aime', !n)}${btn('dl', 'dl', 'Télécharger', !n)}${rl ? btn('rm', 'trash', rl, !n) : ''}</div>`;
+    <div class="sb-row">${btn('next', 'playnext', 'Lire ensuite', !n)}${btn('queue', 'addq', 'À la file', !n)}${btn('addpl', 'addpl', 'Playlist', !n)}${btn('like', 'heart', 'J’aime', !n)}${lk ? btn('album', 'album', 'Album', !n) + btn('info', 'edit', 'Infos', !n) : btn('dl', 'dl', 'Télécharger', !n)}${rl ? btn('rm', 'trash', rl, !n) : ''}</div>`;
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-sel]'); if (!b || !SEL) return;
@@ -1050,6 +1171,8 @@ document.addEventListener('click', async e => {
   else if (a === 'addpl') { exitSel(); addToPlaylist(list); }
   else if (a === 'like') { const allL = list.every(t => isLiked(t.id)); list.slice().reverse().forEach(t => setLike(t, !allL)); save(); syncLikes(); toast(allL ? `${plural(list.length, 'titre')} retirés des likés` : `${plural(list.length, 'titre')} ajoutés aux likés`); exitSel(); if (route.name === 'liked') render(true); }
   else if (a === 'dl') { download(list); exitSel(); }
+  else if (a === 'album') { const ids = list.filter(isLocal).map(t => t.id); exitSel(); albumPicker(ids); }
+  else if (a === 'info') { const ids = list.filter(isLocal).map(t => t.id); exitSel(); multiEdit(ids); }
   else if (a === 'rm') {
     const ids = list.map(t => t.id), s = new Set(ids);
     if (key.startsWith('pl:')) { const p = L.playlists.find(x => 'pl:' + x.id === key); if (p) { const before = p.tracks.slice(); p.tracks = p.tracks.filter(x => !s.has(x)); p.u = Date.now(); save(); toast(`${plural(ids.length, 'titre')} retirés`, () => { p.tracks = before; save(); render(true); }); } }
@@ -1205,7 +1328,7 @@ VIEWS.home = async () => {
     `<a href="#/liked"><span class="qi g-liked">${ic('heartf')}</span><span>Titres likés</span></a>`,
     `<a href="#/loc"><span class="qi g-loc">${ic('folder')}</span><span>Mes fichiers</span></a>`,
     `<a href="#/dls"><span class="qi g-dl">${ic('dlok')}</span><span>Téléchargés</span></a>`,
-    ...L.playlists.slice(0, 3).map(p => `<a href="#/pl/${enc(p.id)}">${mosaicSmall(plTracks(p))}<span>${esc(p.name)}</span></a>`)
+    ...L.playlists.slice(0, 3).map(p => `<a href="#/pl/${enc(p.id)}">${plCoverImg(p) ? `<img src="${esc(plCoverImg(p))}" alt="">` : mosaicSmall(plTracks(p))}<span>${esc(p.name)}</span></a>`)
   ].slice(0, 6);
   const sh = (title, q, sort, more) => `<section class="shelf" data-lazy="shelf" data-q="${esc(q)}" data-sort="${esc(sort)}"><h2>${esc(title)}${more ? `<a href="${more}">Tout afficher</a>` : ''}</h2><div class="hs">${skelCards(4)}</div></section>`;
   const off = !online();
@@ -1465,7 +1588,7 @@ const LIBF = { f: '', sort: 'recent' };
 VIEWS.lib = async () => {
   const f = LIBF.f, so = LIBF.sort;
   const items = [];
-  if (!f || f === 'pl') L.playlists.forEach(p => items.push({ t: p.u || p.t, name: p.name, html: `<a class="row" href="#/pl/${enc(p.id)}">${mosaicSmall(plTracks(p))}<span class="meta"><b>${esc(p.name)}</b><span>Playlist · ${plural(p.tracks.length, 'titre')}</span></span></a>` }));
+  if (!f || f === 'pl') L.playlists.forEach(p => items.push({ t: p.u || p.t, name: p.name, html: `<a class="row" href="#/pl/${enc(p.id)}">${plCoverImg(p) ? `<img src="${esc(plCoverImg(p))}" alt="">` : mosaicSmall(plTracks(p))}<span class="meta"><b>${esc(p.name)}</b><span>Playlist · ${plural(p.tracks.length, 'titre')}</span></span></a>` }));
   if (!f || f === 'al') L.albums.forEach(a => { const i = L.albumInfo[a.id] || {}; items.push({ t: a.t, name: i.title || a.id, html: `<a class="row" href="#/album/${enc(a.id)}"><img loading="lazy" src="${cover(a.id)}" alt=""><span class="meta"><b>${esc(i.title || a.id)}</b><span>Album · ${esc(i.artist || '')}</span></span></a>` }); });
   if (!f || f === 'ar') L.artists.forEach(a => items.push({ t: a.t, name: a.name, html: `<a class="row round" href="${a.yt ? '#/ytch/' + enc(a.yt) : '#/artist/' + enc(a.name)}">${a.thumb ? `<img src="${esc(a.thumb)}" alt="">` : `<span class="qi g-pl" style="border-radius:50%">${ic('user')}</span>`}<span class="meta"><b>${esc(a.name)}</b><span>Artiste${a.yt ? ' · YouTube' : ''}</span></span></a>` }));
   items.sort(so === 'az' ? (a, b) => a.name.localeCompare(b.name, 'fr') : (a, b) => b.t - a.t);
@@ -1493,7 +1616,7 @@ VIEWS.pl = async id => {
   const p = L.playlists.find(x => x.id === id);
   if (!p) { V.innerHTML = topbar('') + '<div class="empty"><b>Playlist introuvable</b>Elle a peut-être été supprimée.</div>'; return; }
   const list = plTracks(p);
-  V.innerHTML = listPage({ title: p.name, key: 'pl:' + id, list, name: p.name, cover: mosaic(list), sub: 'Playlist', more: 'plmenu', edit: true, orderLabel: 'Ordre de la playlist', empty: '<b>Ta playlist est vide</b>Ajoute des titres avec le bouton ⋯ d’un morceau, ou en les choisissant dans une liste.<br><a class="btn pri" href="#/search">Trouver des titres</a>' });
+  V.innerHTML = listPage({ title: p.name, key: 'pl:' + id, list, name: p.name, cover: plCoverImg(p) ? `<img class="hcover" src="${esc(plCoverImg(p))}" alt="">` : mosaic(list), sub: 'Playlist', more: 'plmenu', edit: true, orderLabel: 'Ordre de la playlist', empty: '<b>Ta playlist est vide</b>Ajoute des titres avec le bouton ⋯ d’un morceau, ou en les choisissant dans une liste.<br><a class="btn pri" href="#/search">Trouver des titres</a>' });
   syncPlay();
 };
 VIEWS.liked = async () => {
@@ -1517,14 +1640,17 @@ VIEWS.loc = async () => {
   const size = all.reduce((a, t) => a + (t.size || 0), 0), tab = LOCT.t;
   const chip = (k, l) => `<button class="chip${tab === k ? ' on' : ''}" data-act="loct" data-t="${k}">${l}</button>`;
   let body;
-  if (tab === 'tracks') body = aud.length ? `<div class="hero" style="padding-top:0">${heroActs('loc', aud)}</div>` + listBlock('loc', aud, 'Mes fichiers', { def: 'added', sorts: ['added', 'title', 'artist', 'album', 'genre', 'year', 'dur', 'plays'] }) : '';
+  if (tab === 'tracks') body = aud.length ? `<div class="imp" style="padding-top:0"><button class="btn out sm" data-act="newlalb">${ic('album', 's')}Créer un album</button><button class="btn out sm" data-act="newpl">${ic('addpl', 's')}Créer une playlist</button></div><div class="hero" style="padding-top:0">${heroActs('loc', aud)}</div>` + listBlock('loc', aud, 'Mes fichiers', { def: 'added', sorts: ['added', 'title', 'artist', 'album', 'genre', 'year', 'dur', 'plays'] }) : '';
   else if (tab === 'videos') body = vids.length ? `<div class="hero" style="padding-top:0">${heroActs('locv', vids)}</div>` + listBlock('locv', vids, 'Mes vidéos', { def: 'added', sorts: ['added', 'title', 'artist', 'dur', 'plays'] }) : '';
   else {
     const f = { artist: 'artist', album: 'album', genre: 'genre' }[tab], groups = new Map();
+    if (f === 'album') Object.keys(L.localAlbums).forEach(n => groups.set(n, []));
     aud.forEach(t => { const g = t[f] || (f === 'genre' ? 'Sans genre' : f === 'album' ? 'Sans album' : 'Artiste inconnu'); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); });
-    body = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0], 'fr', { sensitivity: 'base' })).map(([g, l]) => `<a class="row${f === 'artist' ? ' round' : ''}" href="#/locg/${f}/${enc(g)}"><img src="${esc(tcover(l.find(x => x.hasCover) || l[0]))}" alt=""><span class="meta"><b>${esc(g)}</b><span>${plural(l.length, 'titre')}${f === 'album' && l[0].artist ? ' · ' + esc(l[0].artist) : ''}</span></span></a>`).join('');
+    const last = { 'Sans album': 1, 'Sans genre': 1, 'Artiste inconnu': 1 };
+    body = (f === 'album' ? `<button class="row" style="width:100%;text-align:left" data-act="newlalb"><span class="qi" style="background:var(--s2);border-radius:4px">${ic('plus')}</span><span class="meta"><b>Créer un album</b><span>Choisis ensuite les titres à y ranger</span></span></button>` : '')
+      + [...groups.entries()].sort((a, b) => (last[a[0]] || 0) - (last[b[0]] || 0) || a[0].localeCompare(b[0], 'fr', { sensitivity: 'base' })).map(([g, l]) => { const im = f === 'album' && albCover(g) ? albCover(g) : l.length ? tcover(l.find(x => x.hasCover) || l[0]) : PH; const ar = f === 'album' ? ((L.localAlbums[g] || {}).artist || (l[0] && l[0].artist) || '') : ''; return `<a class="row${f === 'artist' ? ' round' : ''}" href="#/locg/${f}/${enc(g)}"><img src="${esc(im)}" alt=""><span class="meta"><b>${esc(g)}</b><span>${plural(l.length, 'titre')}${ar ? ' · ' + esc(ar) : ''}</span></span></a>`; }).join('');
   }
-  const emptyMsg = `<div class="empty"><b>${tab === 'videos' ? 'Aucune vidéo importée' : 'Aucune musique importée'}</b>Importe les fichiers de ton téléphone : ils sont copiés dans l’appli et restent lisibles sans connexion.</div>`;
+  const emptyMsg = `<div class="empty"><b>${tab === 'videos' ? 'Aucune vidéo importée' : tab === 'album' ? 'Aucun album' : 'Aucune musique importée'}</b>Importe les fichiers de ton téléphone : ils sont copiés dans l’appli et restent lisibles sans connexion.</div>`;
   V.innerHTML = `${topbar('Mes fichiers', `<button class="ib" data-act="impmenu" aria-label="Importer">${ic('plus')}</button>`)}
     <div class="imp"><button class="btn pri" data-act="impa">${ic('music', 's')}Importer des musiques</button><button class="btn" data-act="impv">${ic('film', 's')}Importer des vidéos</button></div>
     <p class="sh-msg" style="padding:0 16px 12px">${plural(aud.length, 'musique')} · ${plural(vids.length, 'vidéo')} · ${fmtSize(size)}</p>
@@ -1535,9 +1661,14 @@ VIEWS.loc = async () => {
 VIEWS.locg = async arg => {
   const i = arg.indexOf('/'), f = arg.slice(0, i), g = arg.slice(i + 1);
   const def = { artist: 'Artiste inconnu', album: 'Sans album', genre: 'Sans genre' }[f];
-  let list = localTracks().filter(t => t.kind !== 'video' && (t[f] || def) === g);
-  if (f === 'album') list = list.slice().sort((a, b) => (a.n || 999) - (b.n || 999));
-  const lbl = { artist: 'Artiste', album: 'Album', genre: 'Genre' }[f] || '';
+  if (f === 'album') {
+    const list = albTracks(g), a = L.localAlbums[g] || {}, ac = albCover(g);
+    const cv = ac ? `<img class="hcover" src="${esc(ac)}" alt="">` : mosaic(list);
+    V.innerHTML = listPage({ title: g, key: 'locg:' + arg, list, name: g, cover: cv, sub: 'Album' + (a.artist || (list[0] && list[0].artist) ? ' · ' + (a.artist || list[0].artist) : '') + ' · Mes fichiers', more: 'lalmenu', moreData: `data-n="${esc(g)}"`, edit: g !== 'Sans album', orderLabel: 'Ordre de l’album', empty: `<b>Album vide</b>Ajoute des titres de tes fichiers.<br><button class="btn pri" data-act="laladd" data-n="${esc(g)}">${ic('plus', 's')}Ajouter des titres</button>` });
+    syncPlay(); return;
+  }
+  const list = localTracks().filter(t => t.kind !== 'video' && (t[f] || def) === g);
+  const lbl = { artist: 'Artiste', genre: 'Genre' }[f] || '';
   V.innerHTML = listPage({ title: g, key: 'locg:' + arg, list, name: g, cover: mosaic(list), sub: lbl + ' · Mes fichiers', empty: 'Aucun titre.' });
   syncPlay();
 };
@@ -1588,7 +1719,7 @@ function trackMenu(t, key, i, src) {
   const inPl = key && key.startsWith('pl:'), inQ = key === 'queue';
   let dlOpt;
   if (canDl(t)) dlOpt = `<button class="opt${dl ? ' on' : ''}" data-m="dl">${ic(dl ? 'dlok' : 'dl')}${dl ? 'Supprimer le téléchargement' : 'Télécharger'}</button>`;
-  else if (isLocal(t)) dlOpt = `<button class="opt" data-m="edit">${ic('edit')}Modifier les infos (titre, artiste, genre…)</button><button class="opt" data-m="dellocal" style="color:#ff8a80">${ic('trash')}Supprimer de l’appli</button>`;
+  else if (isLocal(t)) dlOpt = (t.kind !== 'video' ? `<button class="opt" data-m="toalb">${ic('album')}Ranger dans un album</button>` : '') + `<button class="opt" data-m="edit">${ic('edit')}Modifier les infos (titre, artiste, genre…)</button><button class="opt" data-m="dellocal" style="color:#ff8a80">${ic('trash')}Supprimer de l’appli</button>`;
   else dlOpt = `<div class="opt dis">${ic('dl')}${t.src === 'yt' ? 'YouTube : écoute en ligne seulement' : 'Jamendo : écoute en ligne seulement'}</div>`;
   let nav = '';
   if (t.item) nav = `<a class="opt" href="#/album/${enc(t.item)}" data-m="nav">${ic('album')}Voir l’album</a>`;
@@ -1622,6 +1753,7 @@ function trackMenu(t, key, i, src) {
     else if (m === 'sel') enterSel(key, t.id);
     else if (m === 'dl') { if (dl) removeDl([t.id]); else download([t]); }
     else if (m === 'edit') editInfo(t);
+    else if (m === 'toalb') albumPicker([t.id]);
     else if (m === 'dellocal') { if (await confirmBox('Supprimer ce fichier de l’appli ? (le fichier d’origine reste sur ton téléphone)', 'Supprimer')) deleteLocal([t.id]); }
     else if (m === 'share') shareItem(t);
   };
@@ -1692,6 +1824,9 @@ function plMenu(id) {
   const list = plTracks(p);
   sheet(`<p class="sh-title">${esc(p.name)}</p>
     <button class="opt" data-m="rename">${ic('edit')}Renommer</button>
+    <button class="opt" data-m="img">${ic('album')}${p.cover ? 'Changer l’image' : 'Mettre une image'}</button>
+    ${p.cover ? `<button class="opt" data-m="noimg">${ic('close')}Retirer l’image</button>` : ''}
+    ${localTracks().length ? `<button class="opt" data-m="addloc">${ic('folder')}Ajouter des titres de mes fichiers</button>` : ''}
     <button class="opt" data-m="edit">${ic('sort')}${PLEDIT ? 'Terminer la modification' : 'Modifier l’ordre et retirer des titres'}</button>
     <button class="opt" data-m="sel">${ic('select')}Choisir des titres</button>
     <button class="opt" data-m="next">${ic('playnext')}Lire ensuite</button>
@@ -1702,13 +1837,16 @@ function plMenu(id) {
   $('#sheet').onclick = async e => {
     const b = e.target.closest('[data-m]'); if (!b) return; const m = b.dataset.m; closeSheet();
     if (m === 'rename') { const n = await askText('Renommer la playlist', p.name); if (n) { p.name = n; p.u = Date.now(); save(); render(true); } }
+    else if (m === 'img') pickImage(async blob => { await DB.put('blobs', 'pcover:' + p.id, blob); if (PCOV[p.id]) URL.revokeObjectURL(PCOV[p.id]); PCOV[p.id] = URL.createObjectURL(blob); p.cover = true; p.u = Date.now(); save(); render(true); toast('Image enregistrée'); });
+    else if (m === 'noimg') { await DB.del('blobs', 'pcover:' + p.id).catch(() => {}); if (PCOV[p.id]) URL.revokeObjectURL(PCOV[p.id]); delete PCOV[p.id]; p.cover = false; save(); render(true); }
+    else if (m === 'addloc') pickTracks(`Ajouter à « ${p.name} »`, localTracks().filter(t => !p.tracks.includes(t.id)), 'Ajouter', l => { l.forEach(t => p.tracks.push(t.id)); p.u = Date.now(); save(); toast(`${plural(l.length, 'titre')} ajouté${l.length > 1 ? 's' : ''}`); render(true); });
     else if (m === 'edit') { LS['pl:' + id] = { sort: 'order', q: '' }; PLEDIT = !PLEDIT; render(true); }
     else if (m === 'sel') enterSel('pl:' + id);
     else if (m === 'next') insertTracks(list, true);
     else if (m === 'queue') insertTracks(list, false);
     else if (m === 'dl') { if (allDl(list)) removeDl(list.map(t => t.id)); else download(list); }
     else if (m === 'dup') { const c = { ...p, id: uid(), name: p.name + ' (copie)', tracks: [...p.tracks], t: Date.now(), u: Date.now() }; L.playlists.unshift(c); save(); location.hash = '#/pl/' + enc(c.id); }
-    else if (m === 'del') { if (await confirmBox(`Supprimer « ${p.name} » ?`, 'Supprimer')) { L.playlists = L.playlists.filter(x => x.id !== id); save(); toast('Playlist supprimée'); location.hash = '#/lib'; } }
+    else if (m === 'del') { if (await confirmBox(`Supprimer « ${p.name} » ?`, 'Supprimer')) { L.playlists = L.playlists.filter(x => x.id !== id); DB.del('blobs', 'pcover:' + id).catch(() => {}); delete PCOV[id]; save(); toast('Playlist supprimée'); location.hash = '#/lib'; } }
   };
 }
 
@@ -1786,21 +1924,26 @@ document.addEventListener('click', async e => {
     case 'savealb': saveAlbum(a.dataset.id); break;
     case 'almenu': albumMenu(a.dataset.id); break;
     case 'plmenu': plMenu(route.arg); break;
-    case 'pledit': { LS['pl:' + route.arg] = { sort: 'order', q: '' }; PLEDIT = !PLEDIT; render(true); break; }
+    case 'pledit': { LS[route.name === 'pl' ? 'pl:' + route.arg : 'locg:' + route.arg] = { sort: 'order', q: '' }; PLEDIT = !PLEDIT; render(true); break; }
     case 'mv': {
       const i = +a.dataset.i, d = +a.dataset.d;
       if (route.name === 'pl') { const p = L.playlists.find(x => x.id === route.arg); if (!p) break; const j = i + d; if (j < 0 || j >= p.tracks.length) break; [p.tracks[i], p.tracks[j]] = [p.tracks[j], p.tracks[i]]; p.u = Date.now(); save(); render(true); }
+      else if (route.name === 'locg' && route.arg.startsWith('album/')) { const l = albTracks(route.arg.slice(6)).slice(), j = i + d; if (j < 0 || j >= l.length) break; [l[i], l[j]] = [l[j], l[i]]; renumber(l); render(true); }
       else if (route.name === 'queue') { const a1 = P.pos + 1 + i, b1 = a1 + d; if (b1 <= P.pos || b1 >= P.order.length) break; [P.order[a1], P.order[b1]] = [P.order[b1], P.order[a1]]; savePlayer(); render(true); }
       break;
     }
     case 'rmrow': {
       const i = +a.dataset.i;
       if (route.name === 'pl') { const p = L.playlists.find(x => x.id === route.arg); if (p) { const before = p.tracks.slice(); p.tracks.splice(i, 1); p.u = Date.now(); save(); render(true); toast('Retiré de la playlist', () => { p.tracks = before; save(); render(true); }); } }
+      else if (route.name === 'locg' && route.arg.startsWith('album/')) { const o = T(a.dataset.tid); if (o) { const ob = o.album, on = o.n; o.album = 'Sans album'; o.n = 0; syncPList(); save(); render(true); toast('Retiré de l’album', () => { o.album = ob; o.n = on; syncPList(); save(); render(true); }); } }
       else if (route.name === 'queue') { const before = P.order.slice(); P.order.splice(P.pos + 1 + i, 1); if (P.qEnd > P.pos) P.qEnd = Math.max(P.pos, P.qEnd - 1); savePlayer(); render(true); toast('Retiré de la file', () => { P.order = before; savePlayer(); render(true); }); }
       break;
     }
     case 'qclear': { const before = P.order.slice(); P.order.length = P.pos + 1; P.qEnd = P.pos; savePlayer(); render(true); toast('File vidée', () => { P.order = before; savePlayer(); render(true); }); break; }
     case 'newpl': newPlaylist(); break;
+    case 'newlalb': newLocalAlbum(); break;
+    case 'lalmenu': localAlbumMenu(a.dataset.n); break;
+    case 'laladd': { const n = a.dataset.n; pickTracks(`Ajouter à « ${n} »`, localTracks().filter(t => t.kind !== 'video' && t.album !== n), 'Ajouter', l => { setTracksAlbum(l.map(t => t.id), n); toast(`${plural(l.length, 'titre')} ajouté${l.length > 1 ? 's' : ''}`); render(true); }); break; }
     case 'libf': LIBF.f = a.dataset.f; render(true); break;
     case 'libsort': LIBF.sort = LIBF.sort === 'az' ? 'recent' : 'az'; render(true); break;
     case 'loct': LOCT.t = a.dataset.t; render(true); break;
@@ -1868,7 +2011,7 @@ document.addEventListener('click', async e => {
       toast('Cache vidé'); render(true); break;
     }
     case 'export': {
-      const data = JSON.stringify({ app: 'ondea', v: APPV, date: new Date().toISOString(), lib: { ...L, dl: {}, locals: [], player: null, settings: { ...L.settings, ytKey: '' }, tracks: Object.fromEntries(Object.entries(L.tracks).filter(([, t]) => !isLocal(t))) } });
+      const data = JSON.stringify({ app: 'ondea', v: APPV, date: new Date().toISOString(), lib: { ...L, dl: {}, locals: [], localAlbums: {}, player: null, playlists: L.playlists.map(p => ({ ...p, cover: false })), settings: { ...L.settings, ytKey: '' }, tracks: Object.fromEntries(Object.entries(L.tracks).filter(([, t]) => !isLocal(t))) } });
       const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
       const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const ln2 = document.createElement('a'); ln2.href = url; ln2.download = `ondea-sauvegarde-${stamp}.json`; document.body.appendChild(ln2); ln2.click(); ln2.remove();
@@ -1879,8 +2022,8 @@ document.addEventListener('click', async e => {
         const d = JSON.parse(await fs[0].text());
         if (d.app !== 'ondea' || !d.lib) throw new Error('format');
         if (!(await confirmBox('Remplacer ta bibliothèque par cette sauvegarde ?', 'Remplacer'))) return;
-        const keep = { dl: L.dl, locals: L.locals, player: L.player, ytKey: L.settings.ytKey, loc: Object.fromEntries(Object.entries(L.tracks).filter(([, t]) => isLocal(t))) };
-        L = { ...blank(), ...d.lib, dl: keep.dl, locals: keep.locals, player: keep.player, settings: { ...blank().settings, ...(d.lib.settings || {}), ytKey: keep.ytKey }, tracks: { ...(d.lib.tracks || {}), ...keep.loc } };
+        const keep = { la: L.localAlbums, dl: L.dl, locals: L.locals, player: L.player, ytKey: L.settings.ytKey, loc: Object.fromEntries(Object.entries(L.tracks).filter(([, t]) => isLocal(t))) };
+        L = { ...blank(), ...d.lib, localAlbums: keep.la, dl: keep.dl, locals: keep.locals, player: keep.player, settings: { ...blank().settings, ...(d.lib.settings || {}), ytKey: keep.ytKey }, tracks: { ...(d.lib.tracks || {}), ...keep.loc } };
         save(); toast('Sauvegarde importée'); render();
       } catch (err) { toast('Fichier de sauvegarde invalide'); }
     }); break;
@@ -1888,7 +2031,7 @@ document.addEventListener('click', async e => {
       if (!(await confirmBox('Tout effacer : bibliothèque, fichiers importés, téléchargements et cache ?', 'Tout effacer'))) break;
       stopOthers(''); A.pause(); P.list = []; P.order = []; P.pos = -1;
       await Promise.all(['kv', 'blobs', 'cache'].map(s => DB.clear(s).catch(() => {})));
-      Object.keys(COV).forEach(k => { URL.revokeObjectURL(COV[k]); delete COV[k]; });
+      [COV, ACOV, PCOV].forEach(M => Object.keys(M).forEach(k => { URL.revokeObjectURL(M[k]); delete M[k]; }));
       L = blank(); save(); syncNow(); toast('Tout a été effacé'); location.hash = '#/home'; break;
     }
   }
@@ -1986,6 +2129,6 @@ async function forceUpdate() {
   loadCovers();
   setupSW();
 })();
-window.ondeaDebug = { A, VID, P, E, Dock, YTP, get L() { return L; }, importFiles, readTags };
+window.ondeaDebug = { A, VID, P, E, Dock, YTP, ACOV, PCOV, get L() { return L; }, importFiles, readTags };
 window.addEventListener('pagehide', () => { savePlayer(); DB.put('kv', 'lib', L).catch(() => {}); });
 })();

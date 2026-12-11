@@ -1,5 +1,5 @@
 /* Ondéa : service worker. Incrémenter VERSION à chaque mise en ligne. */
-const VERSION = 'ondea-v1.1.1';
+const VERSION = 'ondea-v1.2.0';
 const IMG = 'ondea-img-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/icon-32.png', 'favicon.ico'];
 const IMG_MAX = 600;
