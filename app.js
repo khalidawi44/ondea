@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-const APPV = '1.1.0';
+const APPV = '1.1.1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1577,7 +1577,7 @@ VIEWS.settings = async () => {
   <h3>À propos</h3>
   <p>Ondéa ${APPV}. Catalogue libre : labels indépendants archivés sur <a href="https://archive.org/details/netlabels" target="_blank" rel="noopener">Internet Archive</a> (albums sous licence Creative Commons ou domaine public) et titres <a href="https://www.jamendo.com" target="_blank" rel="noopener">Jamendo</a> trouvés via l’API publique Openverse. Chaque titre affiche sa licence et son artiste ; les licences « NC » interdisent l’usage commercial.</p>
   <p>YouTube : lecture par le lecteur officiel de YouTube, en ligne seulement. Les vidéos YouTube ne sont pas téléchargeables.</p>
-  <p>Gestes : appui long sur un titre pour choisir plusieurs titres ; glisser vers le bas pour fermer le lecteur ou un menu ; le bouton retour du téléphone ferme le lecteur.</p>
+  <p>Gestes : appui long sur un titre pour choisir plusieurs titres ; glisser vers le bas pour fermer le lecteur ou un menu ; le bouton retour du téléphone ferme le lecteur ; pour mettre à jour l’appli, garde le doigt 2 secondes en haut de l’écran, ou tire la page bien vers le bas.</p>
   <p>Installer sur iPhone : Safari, bouton Partager, puis « Sur l’écran d’accueil ». Sur Android : menu de Chrome, « Installer l’application ».</p>
   </div>`;
 };
@@ -1938,26 +1938,28 @@ async function forceUpdate() {
 }
 (() => {
   const ind = document.createElement('div'); ind.id = 'ptr'; ind.className = 'ptr'; ind.hidden = true; document.body.appendChild(ind);
-  let holdT = 0, y0 = null, pulling = false;
+  let holdT = 0, hintT = 0, y0 = null, pulling = false;
+  const cancelHold = () => { clearTimeout(holdT); clearTimeout(hintT); if (!pulling && !ind.classList.contains('go')) ind.hidden = true; };
   document.addEventListener('touchstart', e => {
     const y = e.touches[0].clientY, topZone = 44 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sat')) || 0);
     if (!$('#sheetWrap').hidden || !$('#player').hidden || Dock.mode === 'full') return;
     const el = tgt(e);
     if (y < Math.max(56, topZone) && !el.closest('input,iframe,video')) {
-      holdT = setTimeout(() => { try { navigator.vibrate && navigator.vibrate(25); } catch (x) {} forceUpdate(); }, 1000);
+      hintT = setTimeout(() => { ind.hidden = false; ind.classList.remove('go'); ind.style.setProperty('--d', '0px'); ind.textContent = 'Garde le doigt pour mettre à jour…'; }, 700);
+      holdT = setTimeout(() => { try { navigator.vibrate && navigator.vibrate(25); } catch (x) {} forceUpdate(); }, 2000);
     }
     y0 = scrollY <= 0 && !el.closest('.hs,.chips,input,#selbar,#ytdock') ? y : null; pulling = false;
   }, { passive: true });
   document.addEventListener('touchmove', e => {
-    clearTimeout(holdT);
+    cancelHold();
     if (y0 == null) return;
     const d = e.touches[0].clientY - y0;
-    if (d > 20 && scrollY <= 0) { pulling = true; ind.hidden = false; ind.classList.remove('go'); ind.style.setProperty('--d', Math.min(d, 140) + 'px'); ind.textContent = d > 110 ? 'Relâche pour mettre à jour' : 'Tire pour mettre à jour'; }
+    if (d > 40 && scrollY <= 0) { pulling = true; ind.hidden = false; ind.classList.remove('go'); ind.style.setProperty('--d', Math.min(d, 180) + 'px'); ind.textContent = d > 160 ? 'Relâche pour mettre à jour' : 'Tire encore pour mettre à jour'; }
     else if (pulling) { ind.hidden = true; pulling = false; }
   }, { passive: true });
   document.addEventListener('touchend', e => {
-    clearTimeout(holdT);
-    if (pulling) { const d = e.changedTouches[0].clientY - y0; if (d > 110) forceUpdate(); else ind.hidden = true; }
+    cancelHold();
+    if (pulling) { const d = e.changedTouches[0].clientY - y0; if (d > 160) forceUpdate(); else ind.hidden = true; }
     pulling = false; y0 = null;
   }, { passive: true });
 })();
